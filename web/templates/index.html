@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>五子棋 AI 对战</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <style>
+        .loading {
+            text-align: center;
+            padding: 50px;
+            font-size: 1.5em;
+            color: #666;
+        }
+        .loading.hidden { display: none; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>五子棋 AI 对战</h1>
+        
+        <div id="loading" class="loading">加载中...</div>
+        
+        <div id="gameContent" class="hidden">
+            <div class="game-info">
+                <div class="color-select" id="colorSelect">
+                    <button id="selectBlack" class="btn btn-selected">执黑(先行)</button>
+                    <button id="selectWhite" class="btn">执白(后行)</button>
+                </div>
+                <div class="turn-indicator" id="turnIndicator">
+                    <span id="currentTurn">黑方回合</span>
+                </div>
+                <div class="game-status" id="gameStatus"></div>
+            </div>
+            
+            <div class="game-area">
+                <div class="board-container">
+                    <canvas id="boardCanvas" width="600" height="600"></canvas>
+                    <canvas id="heatmapCanvas" width="600" height="600"></canvas>
+                </div>
+                
+                <div class="controls">
+                    <button id="resetBtn" class="btn">重新开始</button>
+                    <button id="undoBtn" class="btn">悔棋</button>
+                    <button id="showHeatmapBtn" class="btn">显示热力图</button>
+                    
+                    <div class="ai-thinking" id="aiThinking" style="display: none;">
+                        <div class="spinner"></div>
+                        <span>AI 思考中...</span>
+                    </div>
+                </div>
+            </div>
+            
+            <div class="legend">
+                <div class="legend-item">
+                    <div class="stone black"></div>
+                    <span id="userLabel">你 (黑方)</span>
+                </div>
+                <div class="legend-item">
+                    <div class="stone white"></div>
+                    <span>AI (白方)</span>
+                </div>
+            </div>
+            
+            <div class="instructions">
+                <h3>游戏说明</h3>
+                <p>点击棋盘落子。你执黑棋先行，AI执白棋后行。</p>
+                <p>点击"显示热力图"可查看AI的策略概率分布。</p>
+                <p>五子连珠者获胜（横、竖、斜均可）。</p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const BOARD_SIZE = 15;
+        const CELL_SIZE = 40;
+        const CANVAS_SIZE = 600;
+        const PADDING = 20;
+        
+        let board = [];
+        let currentTurn = 'black';
+        let gameOver = false;
+        let winner = null;
+        let lastMove = null;
+        let showHeatmap = false;
+        let currentPolicy = null;
+        let isMyTurn = true;
+        let isWaitingForAI = false;
+        let myColor = 'black'; // 用户选择的颜色
+        
+        const canvas = document.getElementById('boardCanvas');
+        const ctx = canvas.getContext('2d');
+        const heatmapCanvas = document.getElementById('heatmapCanvas');
+        const heatmapCtx = heatmapCanvas.getContext('2d');
+        const loadingDiv = document.getElementById('loading');
+        const contentDiv = document.getElementById('gameContent');
+        
+        function initBoard() {
+            board = [];
+            for (let i = 0; i < BOARD_SIZE; i++) {
+                board.push(new Array(BOARD_SIZE).fill('empty'));
+            }
+            currentTurn = 'black';
+            gameOver = false;
+            winner = null;
+            lastMove = null;
+            currentPolicy = null;
+            isMyTurn = true;
+            isWaitingForAI = false;
+            updateUI();
+            drawBoard();
+            drawHeatmap(null);
+        }
+        
+        function drawBoard() {
+            ctx.fillStyle = '#DEB887';
+            ctx.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+            
+            ctx.strokeStyle = '#8B4513';
+            ctx.lineWidth = 1;
+            
+            for (let i = 0; i < BOARD_SIZE; i++) {
+                ctx.beginPath();
+                ctx.moveTo(PADDING + i * CELL_SIZE, PADDING);
+                ctx.lineTo(PADDING + i * CELL_SIZE, CANVAS_SIZE - PADDING);
+                ctx.stroke();
+                
+                ctx.beginPath();
+                ctx.moveTo(PADDING, PADDING + i * CELL_SIZE);
+                ctx.lineTo(CANVAS_SIZE - PADDING, PADDING + i * CELL_SIZE);
+                ctx.stroke();
+            }
+            
+            const starPoints = [[3, 3], [3, 11], [11, 3], [11, 11], [7, 7]];
+            starPoints.forEach(([r, c]) => {
+                ctx.fillStyle = '#8B4513';
+                ctx.beginPath();
+                ctx.arc(PADDING + c * CELL_SIZE, PADDING + r * CELL_SIZE, 4, 0, Math.PI * 2);
+                ctx.fill();
+            });
+            
+            for (let r = 0; r < BOARD_SIZE; r++) {
+                for (let c = 0; c < BOARD_SIZE; c++) {
+                    if (board[r][c] !== 'empty') {
+                        drawStone(r, c, board[r][c]);
+                    }
+                }
+            }
+            
+            if (lastMove) {
+                drawLastMove(lastMove[0], lastMove[1]);
+            }
+        }
+        
+        function drawStone(row, col, color) {
+            const x = PADDING + col * CELL_SIZE;
+            const y = PADDING + row * CELL_SIZE;
+            
+            const gradient = ctx.createRadialGradient(x - 3, y - 3, 0, x, y, CELL_SIZE / 2 - 2);
+            
+            if (color === 'black') {
+                gradient.addColorStop(0, '#333');
+                gradient.addColorStop(1, '#000');
+            } else {
+                gradient.addColorStop(0, '#fff');
+                gradient.addColorStop(1, '#ccc');
+            }
+            
+            ctx.fillStyle = gradient;
+            ctx.beginPath();
+            ctx.arc(x, y, CELL_SIZE / 2 - 4, 0, Math.PI * 2);
+            ctx.fill();
+            
+            ctx.strokeStyle = color === 'black' ? '#333' : '#999';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+        }
+        
+        function drawLastMove(row, col) {
+            const x = PADDING + col * CELL_SIZE;
+            const y = PADDING + row * CELL_SIZE;
+            
+            ctx.strokeStyle = '#ff0000';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(x, y, CELL_SIZE / 4, 0, Math.PI * 2);
+            ctx.stroke();
+        }
+        
+        function drawHeatmap(policy) {
+            heatmapCtx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
+            
+            if (!policy || !showHeatmap) return;
+            
+            const maxProb = Math.max(...policy);
+            if (maxProb === 0) return;
+            
+            for (let i = 0; i < BOARD_SIZE * BOARD_SIZE; i++) {
+                const row = Math.floor(i / BOARD_SIZE);
+                const col = i % BOARD_SIZE;
+                
+                if (board[row][col] !== 'empty') continue;
+                
+                const prob = policy[i] / maxProb;
+                const x = PADDING + col * CELL_SIZE;
+                const y = PADDING + row * CELL_SIZE;
+                
+                const alpha = Math.min(0.8, prob * 0.8);
+                const gradient = heatmapCtx.createRadialGradient(x, y, 0, x, y, CELL_SIZE / 2);
+                gradient.addColorStop(0, `rgba(255, 0, 0, ${alpha})`);
+                gradient.addColorStop(1, `rgba(255, 0, 0, 0)`);
+                
+                heatmapCtx.fillStyle = gradient;
+                heatmapCtx.beginPath();
+                heatmapCtx.arc(x, y, CELL_SIZE / 2, 0, Math.PI * 2);
+                heatmapCtx.fill();
+                
+                if (prob > 0.3) {
+                    heatmapCtx.fillStyle = `rgba(255, 255, 255, ${prob})`;
+                    heatmapCtx.font = '10px Arial';
+                    heatmapCtx.textAlign = 'center';
+                    heatmapCtx.textBaseline = 'middle';
+                    heatmapCtx.fillText((prob * 100).toFixed(0) + '%', x, y);
+                }
+            }
+        }
+        
+        function updateUI() {
+            const turnIndicator = document.getElementById('currentTurn');
+            const gameStatus = document.getElementById('gameStatus');
+            const aiThinking = document.getElementById('aiThinking');
+            const myColorText = myColor === 'black' ? '黑方' : '白方';
+            const aiColorText = myColor === 'black' ? '白方' : '黑方';
+            
+            if (gameOver) {
+                turnIndicator.textContent = winner ? `${winner === 'black' ? '黑方' : '白方'}获胜!` : '平局!';
+                turnIndicator.className = 'turn-indicator ' + (winner || 'draw');
+            } else if (isWaitingForAI) {
+                turnIndicator.textContent = 'AI 思考中...';
+                turnIndicator.className = 'turn-indicator white';
+            } else {
+                turnIndicator.textContent = `你的回合 (${myColorText})`;
+                turnIndicator.className = 'turn-indicator ' + myColor;
+            }
+            
+            aiThinking.style.display = isWaitingForAI ? 'flex' : 'none';
+        }
+        
+        async function handleClick(e) {
+            if (gameOver || isWaitingForAI || !isMyTurn) return;
+            if (currentTurn !== myColor) return;
+            
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            
+            const x = (e.clientX - rect.left) * scaleX;
+            const y = (e.clientY - rect.top) * scaleY;
+            
+            const col = Math.round((x - PADDING) / CELL_SIZE);
+            const row = Math.round((y - PADDING) / CELL_SIZE);
+            
+            if (row < 0 || row >= BOARD_SIZE || col < 0 || col >= BOARD_SIZE) return;
+            if (board[row][col] !== 'empty') {
+                console.log('Position occupied:', row, col);
+                return;
+            }
+            
+            await makeMove(row, col);
+        }
+        
+        async function makeMove(row, col) {
+            // 立即在本地显示用户的棋子
+            board[row][col] = myColor;
+            lastMove = [row, col];
+            isMyTurn = false;
+            isWaitingForAI = true;
+            updateUI();
+            drawBoard();
+            drawHeatmap(null);
+            
+            try {
+                const response = await fetch('/api/move', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({row, col})
+                });
+                
+                const data = await response.json();
+                
+                if (data.status === 'ok') {
+                    // AI落子 (对方的颜色)
+                    const aiColor = myColor === 'black' ? 'white' : 'black';
+                    if (data.ai_move) {
+                        board[data.ai_move.row][data.ai_move.col] = aiColor;
+                        lastMove = [data.ai_move.row, data.ai_move.col];
+                        currentPolicy = data.ai_policy;
+                    }
+                    
+                    if (data.state.game_over) {
+                        gameOver = true;
+                        winner = data.state.winner;
+                    }
+                    
+                    currentTurn = data.state.current_turn;
+                    isMyTurn = true;
+                    isWaitingForAI = false;
+                    
+                    updateUI();
+                    drawBoard();
+                    drawHeatmap(currentPolicy);
+                } else {
+                    console.error('Move failed:', data.message);
+                    // 如果失败，恢复状态
+                    board[row][col] = 'empty';
+                    isMyTurn = true;
+                    isWaitingForAI = false;
+                    updateUI();
+                }
+            } catch (error) {
+                console.error('Error making move:', error);
+                // 如果失败，恢复状态
+                board[row][col] = 'empty';
+                isMyTurn = true;
+                isWaitingForAI = false;
+                updateUI();
+            }
+        }
+        
+        async function resetGame() {
+            try {
+                const response = await fetch('/api/reset', {method: 'POST'});
+                const data = await response.json();
+                
+                if (data.status === 'ok') {
+                    initBoard();
+                    
+                    // 如果用户选白棋，AI先下
+                    if (myColor === 'white') {
+                        isMyTurn = false;
+                        isWaitingForAI = true;
+                        updateUI();
+                        await makeAIMoveFirst();
+                    }
+                }
+            } catch (error) {
+                console.error('Error resetting game:', error);
+            }
+        }
+        
+        async function makeAIMoveFirst() {
+            try {
+                const response = await fetch('/api/ai_move?sims=50', {method: 'POST'});
+                const data = await response.json();
+                
+                if (data.status === 'ok') {
+                    const aiColor = myColor === 'black' ? 'white' : 'black';
+                    if (data.ai_move) {
+                        board[data.ai_move.row][data.ai_move.col] = aiColor;
+                        lastMove = [data.ai_move.row, data.ai_move.col];
+                        currentPolicy = data.ai_policy;
+                    }
+                    
+                    if (data.state.game_over) {
+                        gameOver = true;
+                        winner = data.state.winner;
+                    }
+                    
+                    currentTurn = data.state.current_turn;
+                    isMyTurn = true;
+                    isWaitingForAI = false;
+                    updateUI();
+                    drawBoard();
+                    drawHeatmap(currentPolicy);
+                }
+            } catch (error) {
+                console.error('AI move error:', error);
+                currentTurn = 'black';
+                isMyTurn = true;
+                isWaitingForAI = false;
+                updateUI();
+            }
+        }
+        
+        async function selectColor(color) {
+            myColor = color;
+            document.getElementById('selectBlack').classList.toggle('btn-selected', color === 'black');
+            document.getElementById('selectWhite').classList.toggle('btn-selected', color === 'white');
+            document.getElementById('userLabel').textContent = color === 'black' ? '你 (黑方)' : '你 (白方)';
+            
+            // Send color to server and wait for response
+            try {
+                await fetch('/api/set_color', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({color: color})
+                });
+                await resetGame();
+            } catch (e) {
+                console.error('Failed to set color:', e);
+            }
+        }
+        
+        async function undoMove() {
+            try {
+                const response = await fetch('/api/undo', {method: 'POST'});
+                const data = await response.json();
+                
+                if (data.status === 'ok') {
+                    // 重新加载整个棋盘状态
+                    for (let r = 0; r < BOARD_SIZE; r++) {
+                        for (let c = 0; c < BOARD_SIZE; c++) {
+                            if (data.state.board[r][c] === 'black') board[r][c] = 'black';
+                            else if (data.state.board[r][c] === 'white') board[r][c] = 'white';
+                            else board[r][c] = 'empty';
+                        }
+                    }
+                    
+                    currentTurn = data.state.current_turn;
+                    gameOver = data.state.game_over;
+                    winner = data.state.winner;
+                    lastMove = data.state.last_move;
+                    isMyTurn = true;
+                    isWaitingForAI = false;
+                    
+                    updateUI();
+                    drawBoard();
+                }
+            } catch (error) {
+                console.error('Error undoing move:', error);
+            }
+        }
+        
+        function toggleHeatmap() {
+            showHeatmap = !showHeatmap;
+            document.getElementById('showHeatmapBtn').textContent = 
+                showHeatmap ? '隐藏热力图' : '显示热力图';
+            drawHeatmap(currentPolicy);
+        }
+        
+        // 页面加载时初始化
+        async function init() {
+            loadingDiv.classList.remove('hidden');
+            contentDiv.classList.add('hidden');
+            
+            try {
+                await resetGame();
+                loadingDiv.classList.add('hidden');
+                contentDiv.classList.remove('hidden');
+            } catch (error) {
+                console.error('Init error:', error);
+                loadingDiv.textContent = '加载失败，请刷新重试';
+            }
+        }
+        
+        canvas.addEventListener('click', handleClick);
+        document.getElementById('resetBtn').addEventListener('click', resetGame);
+        document.getElementById('undoBtn').addEventListener('click', undoMove);
+        document.getElementById('showHeatmapBtn').addEventListener('click', toggleHeatmap);
+        document.getElementById('selectBlack').addEventListener('click', () => selectColor('black'));
+        document.getElementById('selectWhite').addEventListener('click', () => selectColor('white'));
+        
+        init();
+    </script>
+</body>
+</html>

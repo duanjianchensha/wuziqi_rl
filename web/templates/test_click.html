@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Gobang Test</title>
+    <style>
+        #board { border: 1px solid red; cursor: pointer; }
+    </style>
+</head>
+<body>
+    <h1>Click Test</h1>
+    <p>Click on the canvas to test:</p>
+    <canvas id="board" width="400" height="400"></canvas>
+    <div id="log"></div>
+    <script>
+        const canvas = document.getElementById('board');
+        const ctx = canvas.getContext('2d');
+        const log = document.getElementById('log');
+        
+        // Draw something
+        ctx.fillStyle = 'burlywood';
+        ctx.fillRect(0, 0, 400, 400);
+        ctx.strokeStyle = '#8B4513';
+        for (let i = 0; i < 15; i++) {
+            ctx.beginPath();
+            ctx.moveTo(20 + i * 26, 20);
+            ctx.lineTo(20 + i * 26, 380);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(20, 20 + i * 26);
+            ctx.lineTo(380, 20 + i * 26);
+            ctx.stroke();
+        }
+        
+        canvas.addEventListener('click', async (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const x = e.clientX - rect.left;
+            const y = e.clientY - rect.top;
+            const col = Math.round((x - 20) / 26);
+            const row = Math.round((y - 20) / 26);
+            
+            log.innerHTML = `Clicked at (${x}, ${y}) -> row=${row}, col=${col}`;
+            
+            // Send to API
+            try {
+                const response = await fetch('/api/reset', {method: 'POST'});
+                console.log('Reset response:', response.status);
+                
+                const moveResponse = await fetch('/api/move', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({row, col})
+                });
+                console.log('Move response:', moveResponse.status);
+                const data = await moveResponse.json();
+                console.log('Move data:', data);
+                
+                if (data.status === 'error') {
+                    log.innerHTML += '<br>Error: ' + data.message;
+                } else if (data.status === 'ok') {
+                    log.innerHTML += '<br>Move OK! AI responded at (' + data.ai_move.row + ', ' + data.ai_move.col + ')';
+                }
+            } catch (err) {
+                log.innerHTML += '<br>Error: ' + err.message;
+            }
+        });
+        
+        log.innerHTML = 'Canvas ready, waiting for click...';
+    </script>
+</body>
+</html>
